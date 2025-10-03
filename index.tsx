@@ -20,7 +20,7 @@ const sampleData: GenomicData[] = [
   { id: 'gene_005', chromosome: 'chrX', start: 205000, end: 205900, strand: '-', sequence: 'TTTGCGTAGCTAGCATGCGTACGTAGCTAGCTAGCTACGTAGCTAGCTAGCTAGCTAGCTAGCTACGTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCT' },
 ];
 
-// --- UTILITY FUNCTION FOR DOWNLOADING ---
+// --- UTILITY FUNCTIONS ---
 const downloadFile = (content: string, fileName: string, mimeType: string) => {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
@@ -33,9 +33,17 @@ const downloadFile = (content: string, fileName: string, mimeType: string) => {
   URL.revokeObjectURL(url);
 };
 
+const wrapText = (text: string, lineLength: number = 80): string => {
+  const regex = new RegExp(`.{1,${lineLength}}`, 'g');
+  return text.match(regex)?.join('\n') || '';
+};
+
+
 // --- MAIN APP COMPONENT ---
 const App: React.FC = () => {
   const [data] = useState<GenomicData[]>(sampleData);
+  const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
+  const [fullGenome, setFullGenome] = useState<Record<string, string>>({});
 
   const handleExportFasta = () => {
     if (window.confirm('Are you sure you want to export the data as a FASTA file?')) {
@@ -64,6 +72,55 @@ const App: React.FC = () => {
       downloadFile(header + csvContent, 'data.txt', 'text/csv');
     }
   };
+  
+  const generateFullGenome = () => {
+    // FIX: Use a generic on `reduce` for better type inference and remove the type assertion on the initial value.
+    const chromosomes = data.reduce<Record<string, GenomicData[]>>((acc, item) => {
+        if (!acc[item.chromosome]) {
+            acc[item.chromosome] = [];
+        }
+        acc[item.chromosome].push(item);
+        return acc;
+    }, {});
+
+    const reconstructedGenome: Record<string, string> = {};
+
+    for (const chr in chromosomes) {
+        const features = chromosomes[chr];
+        const maxEnd = Math.max(...features.map(f => f.end));
+        // FIX: Explicitly type `sequenceArray` as `string[]` to avoid `any[]` type from `Array.fill`.
+        // This prevents type errors in downstream code that consumes this function's output.
+        const sequenceArray: string[] = Array(maxEnd).fill('N');
+
+        features.forEach(feature => {
+            for (let i = 0; i < feature.sequence.length; i++) {
+                const pos = feature.start - 1 + i;
+                if (pos < maxEnd) {
+                    sequenceArray[pos] = feature.sequence[i];
+                }
+            }
+        });
+        reconstructedGenome[chr] = sequenceArray.join('');
+    }
+    return reconstructedGenome;
+  };
+
+  const handleShowFullGenome = () => {
+    const genome = generateFullGenome();
+    setFullGenome(genome);
+    setIsModalOpen(true);
+  };
+
+  const handleCloseModal = () => {
+    setIsModalOpen(false);
+  };
+
+  const handleExportFullGenomeFasta = () => {
+    const fastaContent = Object.entries(fullGenome)
+        .map(([chr, sequence]) => `>${chr}\n${wrapText(sequence)}`)
+        .join('\n\n');
+    downloadFile(fastaContent, 'full_genome.fasta', 'text/plain');
+    };
 
   return (
     <main className="container" role="main">
@@ -98,7 +155,31 @@ const App: React.FC = () => {
         <button className="button" onClick={handleExportFasta}>Export as FASTA</button>
         <button className="button" onClick={handleExportBed}>Export as BED</button>
         <button className="button" onClick={handleExportCsv}>Save as TXT (CSV)</button>
+        <button className="button" onClick={handleShowFullGenome}>Show Full Genome</button>
       </div>
+      
+      {isModalOpen && (
+        <div className="modal-backdrop" onClick={handleCloseModal} role="dialog" aria-modal="true" aria-labelledby="modal-title">
+            <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+                <header className="modal-header">
+                    <h2 id="modal-title">Reconstructed Full Genome</h2>
+                    <button className="close-button" onClick={handleCloseModal} aria-label="Close modal">&times;</button>
+                </header>
+                <section className="modal-body">
+                    {Object.entries(fullGenome).map(([chr, sequence]) => (
+                        <div key={chr} className="genome-section">
+                            <h3>Chromosome: {chr}</h3>
+                            <pre><code>{wrapText(sequence, 100)}</code></pre>
+                        </div>
+                    ))}
+                </section>
+                <footer className="modal-footer">
+                    <button className="button button-secondary" onClick={handleCloseModal}>Close</button>
+                    <button className="button" onClick={handleExportFullGenomeFasta}>Export as FASTA</button>
+                </footer>
+            </div>
+        </div>
+      )}
     </main>
   );
 };
